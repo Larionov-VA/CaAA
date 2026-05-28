@@ -1,177 +1,593 @@
 #include <algorithm>
-
 #include <iostream>
-#include <fstream>
-
 #include <vector>
 #include <string>
-#include <unordered_map>
+#include <queue>
+#include <fstream>
+#include <sstream>
+#include <filesystem>
 
 using namespace std;
 
-#define MAX_TEXT_LENGTH 100000
-#define MAX_PATTERNS_COUNT 3000
-#define MAX_PATTERN_LENGTH 75
+#define QUESTION 2 // 1 -- множественный поиск, 2 -- джокеры
 
-#ifdef LOGGING
-ofstream logFile("file.log");
+#ifdef LOG
+ofstream logFile("execution.log");
+void logMessage(const string& msg) {
+    logFile << msg << '\n';
+}
 #endif
 
-#ifdef VISUALIZE
+#ifdef VIZ
+int globalNodeIdCounter = 0;
+int vizStepCounter = 0;
 #endif
 
 struct TrieNode {
-private:
-    unordered_map<char, TrieNode*> childrens{};
-    bool endOfWord = 0;
+    vector<pair<char, TrieNode*>> children{};
     vector<int> output{};
-    bool haveFailureReference = 0;
     TrieNode* failureReference = nullptr;
     char edgeChar;
-    TrieNode* parrent = nullptr;
-public:
-    TrieNode(TrieNode* parrent, char edgeChar) : edgeChar(edgeChar), parrent(parrent) {};
-    TrieNode() : TrieNode(nullptr, '\n') {};
+    TrieNode* parent = nullptr;
+    bool failureComputed = false;
 
-    TrieNode* getChild(char symbol) {
-        auto it = childrens.find(symbol);
-        if (it != childrens.end()) return it->second;
+#ifdef VIZ
+    int id = globalNodeIdCounter++;
+#endif
+
+    TrieNode(
+        TrieNode* parent = nullptr,
+        char edgeChar = '\0'
+    ) : edgeChar(edgeChar), parent(parent) {}
+
+    TrieNode* getChild(char symbol) const {
+        #ifdef LOG
+        logMessage(
+            "Поиск перехода по символу '" +
+            string(1, symbol) + "'"
+        );
+        #endif
+        for (const auto& [ch, node] : children) {
+            if (ch == symbol) {
+                #ifdef LOG
+                logMessage("Переход найден");
+                #endif
+                return node;
+            }
+        }
+        #ifdef LOG
+        logMessage("Переход отсутствует");
+        #endif
         return nullptr;
     }
 
-    char getParentEdgeChar() {
-        return edgeChar;
-    }
-
     void setChild(char symbol, TrieNode* node) {
-        childrens[symbol] = node;
+        #ifdef LOG
+        logMessage(
+            "Создан переход по символу '" +
+            string(1, symbol) + "'"
+        );
+        #endif
+        children.emplace_back(symbol, node);
     }
 
     void setOutput(int patternIndex) {
+        #ifdef LOG
+        logMessage(
+            "Узел помечен как терминальный для шаблона #" +
+            to_string(patternIndex + 1)
+        );
+        #endif
         output.push_back(patternIndex);
-        endOfWord = true;
     }
 
-    bool checkChild(char symbol) {
-        return childrens.find(symbol) != childrens.end();
-    }
-
-    void setFailureReference(TrieNode* node) {
-        failureReference = node;
-        haveFailureReference = true;
-    }
-
-    TrieNode* getFailureReference() {
+    TrieNode* getFailureReference(TrieNode* root) {
+        if (!failureComputed) {
+            #ifdef LOG
+            logMessage(
+                "Вычисление суффиксной ссылки для узла '" +
+                string(1, edgeChar) + "'"
+            );
+            #endif
+            if (this == root || parent == root) {
+                failureReference = root;
+                #ifdef LOG
+                logMessage(
+                    "Суффиксная ссылка установлена в корень"
+                );
+                #endif
+            } else {
+                TrieNode* f = parent->getFailureReference(root);
+                while (f != root && f->getChild(edgeChar) == nullptr) {
+                    #ifdef LOG
+                    logMessage(
+                        "Переход по суффиксной ссылке не найден, поднимаемся выше"
+                    );
+                    #endif
+                    f = f->failureReference;
+                }
+                TrieNode* child = f->getChild(edgeChar);
+                failureReference = child ? child : root;
+                #ifdef LOG
+                if (child) {
+                    logMessage(
+                        "Суффиксная ссылка успешно найдена"
+                    );
+                } else {
+                    logMessage(
+                        "Суффиксная ссылка ведет в корень"
+                    );
+                }
+                #endif
+            }
+            failureComputed = true;
+        }
         return failureReference;
     }
 
-    bool hasFailureReference() {
-        return haveFailureReference;
-    }
-
-    vector<int>& getOutput() {
-        return output;
-    }
-
-    unordered_map<char, TrieNode*>& getChildrens() {
-        return childrens;
-    }
-
-    bool isEndOfWord() {
-        return endOfWord;
+    bool isEndOfWord() const {
+        return !output.empty();
     }
 };
 
-int parseInput(string& T, vector<string>& patterns) {
+#ifdef VIZ
+/*
+ * Функция рекурсивно обходит бор и записывает описание узлов и ребер в формате Graphviz.
+ */
+void writeTrieToDot(
+    TrieNode* node,
+    TrieNode* root,
+    TrieNode* activeNode,
+    ofstream& dot
+) {
+    if (!node) return;
+    dot << "  node" << node->id << " [label=\"";
+    if (node == root) {
+        dot << "ROOT";
+    }
+    else {
+        dot << node->edgeChar;
+    }
+    if (node->isEndOfWord()) {
+        dot << "\\n[Out:";
+        for (size_t i = 0; i < node->output.size(); ++i) {
+            dot << " " << node->output[i] + 1;
+        }
+        dot << "]\"; shape=doublecircle";
+    } else {
+        dot << "\"; shape=circle";
+    }
+    if (node == activeNode) {
+        dot << "; style=filled; fillcolor=palegreen";
+    }
+    dot << "];\n";
+    for (auto& [ch, child] : node->children) {
+        if (child) {
+            dot
+                << "  node"
+                << node->id
+                << " -> node"
+                << child->id
+                << " [label=\""
+                << ch
+                << "\"];\n";
+            writeTrieToDot(
+                child,
+                root,
+                activeNode,
+                dot
+            );
+        }
+    }
+    if (
+        node->failureComputed &&
+        node->failureReference &&
+        node != root
+    ) {
+        dot
+            << "  node"
+            << node->id
+            << " -> node"
+            << node->failureReference->id
+            << " [color=red; style=dashed; constraint=false; label=\"fail\"];\n";
+    }
+}
+
+/*
+ * Функция генерирует .dot файл текущего состояния автомата
+ * и конвертирует его в .png.
+ */
+void vizCurrentTrie(
+    TrieNode* root,
+    TrieNode* activeNode,
+    const string& stageDescription
+) {
+    std::filesystem::create_directories("dot");
+    std::filesystem::create_directories("png");
+    stringstream ss;
+    ss
+        << "trie_step_"
+        << (vizStepCounter < 10 ? "0" : "")
+        << vizStepCounter;
+    string baseName = ss.str();
+    vizStepCounter++;
+    ofstream dot("dot/" + baseName + ".dot");
+    dot << "digraph Trie {\n";
+    dot << "  size=\"12,8!\";\n";
+    dot << "  ratio=\"fill\";\n";
+    dot << "  label=\"" << stageDescription << "\";\n";
+    dot << "  labelloc=\"t\";\n";
+    writeTrieToDot(
+        root,
+        root,
+        activeNode,
+        dot
+    );
+    dot << "}\n";
+    dot.close();
+    string command =
+        "dot -Tpng dot/" +
+        baseName +
+        ".dot -o png/" +
+        baseName +
+        ".png";
+    int ret = system(command.c_str());
+    (void)ret;
+}
+#endif
+
+#if QUESTION == 1
+/*
+ * Считывание текста и набора шаблонов.
+ */
+int parseInput(
+    string& T,
+    vector<string>& patterns,
+    vector<int>& patternLengths
+) {
     int n = 0;
     if (!(cin >> T) || !(cin >> n)) {
         return 0;
     }
-    for (int i = 0; i < n; i++) {
-        string P; P.reserve(MAX_PATTERN_LENGTH);
-        cin >> P;
-        patterns.emplace_back(P);
+    #ifdef LOG
+    logMessage("Считан текст: " + T);
+    logMessage("Количество шаблонов: " + to_string(n));
+    #endif
+    patterns.resize(n);
+    patternLengths.resize(n);
+    for (int i = 0; i < n; ++i) {
+        cin >> patterns[i];
+        patternLengths[i] = (int)patterns[i].size();
+        #ifdef LOG
+        logMessage(
+            "Шаблон #" +
+            to_string(i + 1) +
+            ": \"" +
+            patterns[i] +
+            "\", длина = " +
+            to_string(patternLengths[i])
+        );
+        #endif
     }
     return n;
 }
+#endif
 
-TrieNode* fastBuildTrieLeaf(TrieNode* root, string& currentPattern, size_t j) {
-    TrieNode* tmp = root;
-    for (size_t i = j; i < currentPattern.size(); i++) {
-        char& symbol = currentPattern[i];
-        TrieNode* newNode = new TrieNode{tmp, symbol};
-        tmp->setChild(symbol, newNode);
-        tmp = newNode;
+
+#if QUESTION == 1
+/*
+ * Поиск всех вхождений шаблонов.
+ */
+vector<pair<int, int>> searchAll(
+    const string& T,
+    TrieNode* root,
+    const vector<int>& patternLengths
+) {
+    vector<pair<int, int>> occurrences;
+    occurrences.reserve(T.size());
+    TrieNode* state = root;
+    #ifdef LOG
+    logMessage("Начат поиск шаблонов");
+    #endif
+    for (size_t i = 0; i < T.size(); ++i) {
+        char c = T[i];
+        #ifdef LOG
+        logMessage(
+            "Позиция " +
+            to_string(i) +
+            ", символ '" +
+            string(1, c) + "'"
+        );
+        #endif
+        #ifdef VIZ
+        string stageDesc =
+            "Char: '" +
+            string(1, c) +
+            "', Index: " +
+            to_string(i);
+
+        vizCurrentTrie(
+            root,
+            state,
+            stageDesc
+        );
+        #endif
+        TrieNode* nextState = state->getChild(c);
+        while (state != root && nextState == nullptr) {
+            #ifdef LOG
+            logMessage("Переход отсутствует, выполняется переход по суффиксной ссылке");
+            #endif
+            state = state->getFailureReference(root);
+            nextState = state->getChild(c);
+        }
+        state = nextState ? nextState : root;
+        #ifdef LOG
+        if (state == root) {
+            logMessage("Автомат перешел в корень");
+        } else {
+            logMessage("Переход выполнен успешно");
+        }
+        #endif
+        TrieNode* temp = state;
+        while (temp != root) {
+            if (temp->isEndOfWord()) {
+                #ifdef LOG
+                logMessage("Найден терминальный узел");
+                #endif
+                for (int patIdx : temp->output) {
+                    int startPos =(int)i - patternLengths[patIdx] + 2;
+                    occurrences.emplace_back(startPos, patIdx + 1);
+                    #ifdef LOG
+                    logMessage(
+                        "Найдено совпадение: шаблон #" +
+                        to_string(patIdx + 1) +
+                        ", позиция " +
+                        to_string(startPos)
+                    );
+                    #endif
+                }
+            }
+            #ifdef LOG
+            logMessage(
+                "Переход к следующей суффиксной ссылке"
+            );
+            #endif
+            temp = temp->getFailureReference(root);
+        }
     }
-    return tmp;
+    #ifdef LOG
+    logMessage("Поиск завершен, найдено совпадений: " + to_string(occurrences.size()));
+    #endif
+    #ifdef VIZ
+    vizCurrentTrie(
+        root,
+        state,
+        "Search finished"
+    );
+    #endif
+    return occurrences;
+}
+#endif
+
+#if QUESTION == 2
+int parseInput(string& T, vector<string>& patterns, vector<int>& patternLengths,
+               vector<int>& offsets, int& totalPatternLen, char& wildChar) {
+    if (!(cin >> T)) return 0;
+    string P;
+    cin >> P >> wildChar;
+    totalPatternLen = (int)P.size();
+    patterns.clear();
+    patternLengths.clear();
+    offsets.clear();
+    size_t start = 0;
+    while (start < P.size()) {
+        size_t pos = P.find(wildChar, start);
+        if (pos == string::npos) {
+            string seg = P.substr(start);
+            if (!seg.empty()) {
+                patterns.push_back(seg);
+                patternLengths.push_back((int)seg.size());
+                offsets.push_back((int)start);
+            }
+            break;
+        }
+        if (pos > start) {
+            string seg = P.substr(start, pos - start);
+            patterns.push_back(seg);
+            patternLengths.push_back((int)seg.size());
+            offsets.push_back((int)start);
+        }
+        start = pos + 1;
+    }
+    return (int)patterns.size();
 }
 
-TrieNode* buildTrie(vector<string>& patterns, int n) {
-    TrieNode* root = new TrieNode{};
-    for (int i = 0; i < n; i++) {
-        string& currentPattern = patterns[i];
-        TrieNode* currentNode = root;
-        for (size_t j = 0; j < currentPattern.size(); j++) {
-            char& symbol = currentPattern[j];
-            if (currentNode->checkChild(symbol)) {
-                currentNode = currentNode->getChild(symbol);
-            }
-            else {
-                currentNode = fastBuildTrieLeaf(currentNode, currentPattern, j);
-                break;
-            }
+vector<int> searchWildcard(const string& T, TrieNode* root,
+                           const vector<int>& patternLengths,
+                           const vector<int>& offsets,
+                           int totalPatternLen) {
+    vector<int> matchCounter(T.size() + 1, 0);
+    int numSegments = (int)patternLengths.size();
+    TrieNode* state = root;
+    for (size_t i = 0; i < T.size(); ++i) {
+        char c = T[i];
+        TrieNode* nextState = state->getChild(c);
+        while (state != root && nextState == nullptr) {
+            state = state->getFailureReference(root);
+            nextState = state->getChild(c);
         }
-        currentNode->setOutput(i);
-        // to do : дозаполнить поля currentNode
+        state = nextState ? nextState : root;
+
+        TrieNode* temp = state;
+        while (temp != root) {
+            if (temp->isEndOfWord()) {
+                for (int patIdx : temp->output) {
+                    int segEnd = (int)i;
+                    int candidateStart = segEnd - patternLengths[patIdx] + 2 - offsets[patIdx];
+                    if (candidateStart >= 1 &&
+                        candidateStart + totalPatternLen - 1 <= (int)T.size())
+                        matchCounter[candidateStart]++;
+                }
+            }
+            temp = temp->getFailureReference(root);
+        }
     }
+    vector<int> result;
+    for (int pos = 1; pos <= (int)T.size() - totalPatternLen + 1; ++pos)
+        if (matchCounter[pos] == numSegments)
+            result.push_back(pos);
+    return result;
+}
+#endif
+
+/*
+ * Построение бора.
+ */
+TrieNode* buildTrie(
+    const vector<string>& patterns
+) {
+    #ifdef LOG
+    logMessage("Начато построение бора");
+    #endif
+    TrieNode* root = new TrieNode();
+    for (int i = 0; i < (int)patterns.size(); ++i) {
+    #ifdef LOG
+        logMessage(
+            "Добавление шаблона #" +
+            to_string(i + 1) +
+            ": " + patterns[i]
+        );
+    #endif
+        const string& pat = patterns[i];
+        TrieNode* cur = root;
+        for (char c : pat) {
+            #ifdef LOG
+            logMessage(
+                "Обработка символа '" +
+                string(1, c) + "'"
+            );
+            #endif
+            TrieNode* next = cur->getChild(c);
+            if (!next) {
+                #ifdef LOG
+                logMessage("Узел отсутствует, создается новый");
+                #endif
+                next = new TrieNode(cur, c);
+                cur->setChild(c, next);
+            } else {
+                #ifdef LOG
+                logMessage("Узел уже существует");
+                #endif
+            }
+            cur = next;
+        }
+        cur->setOutput(i);
+        #ifdef LOG
+        logMessage("Шаблон успешно добавлен");
+        #endif
+    }
+    #ifdef LOG
+    logMessage("Построение бора завершено");
+    #endif
+    #ifdef VIZ
+    vizCurrentTrie(root, root, "Trie construction finished");
+    #endif
     return root;
 }
 
-void deleteTrie(TrieNode* node) {
-    if (!node) return;
-
-    for (auto& [symbol, child] : node->getChildrens()) {
-        deleteTrie(child);
-    }
-    delete node;
-}
-
-void printTrie(TrieNode* node, int depth = 0) {
-    if (!node) return;
-    for (int i = 0; i < depth; i++) {
-        cout << "  ";
-    }
-    if (depth == 0) {
-        cout << "root";
-    } else {
-        cout << "├─ " << node->getParentEdgeChar();
-    }
-    if (node->isEndOfWord()) {
-        cout << " [";
-        for (size_t i = 0; i < node->getOutput().size(); i++) {
-            cout << node->getOutput()[i];
-            if (i < node->getOutput().size() - 1) cout << ",";
+/*
+ * Удаление бора.
+ */
+void deleteTrie(TrieNode* root) {
+    if (!root) return;
+    #ifdef LOG
+    logMessage("Начато удаление бора");
+    #endif
+    queue<TrieNode*> q;
+    q.push(root);
+    while (!q.empty()) {
+        TrieNode* current = q.front();
+        q.pop();
+        for (auto& [c, child] : current->children) {
+            if (child) {
+                q.push(child);
+            }
         }
-        cout << "]";
+        #ifdef LOG
+        logMessage("Удаление узла");
+        #endif
+        delete current;
     }
-    cout << '\n';
-    auto& children = node->getChildrens();
-    for (auto& [symbol, child] : children) {
-        printTrie(child, depth + 1);
-    }
+    #ifdef LOG
+    logMessage("Удаление бора завершено");
+    #endif
 }
 
+/*
+ * Точка входа.
+ */
 int main() {
     ios_base::sync_with_stdio(false);
     cin.tie(nullptr);
-    string T; T.reserve(MAX_TEXT_LENGTH);
-    vector<string> patterns; patterns.reserve(MAX_PATTERNS_COUNT);
-    int n = parseInput(T, patterns);
-    if (n) {
-        TrieNode* root;
-        root = buildTrie(patterns, n);
-        printTrie(root, 0);
-        deleteTrie(root);
+    #ifdef LOG
+    logMessage("Запуск программы");
+    logMessage("Режим QUESTION = " + to_string(QUESTION));
+    #endif
+    string T;
+    vector<string> patterns;
+    vector<int> patternLengths;
+    #if QUESTION == 1
+    int n = parseInput(T, patterns, patternLengths);
+    #ifdef LOG
+    logMessage("parseInput завершен, считано шаблонов: " + to_string(n));
+    #endif
+    if (n == 0) {
+        #ifdef LOG
+        logMessage("Входные данные отсутствуют");
+        #endif
+        return 0;
     }
-    return EXIT_SUCCESS;
+    TrieNode* root = buildTrie(patterns);
+    #ifdef LOG
+    logMessage("Бор успешно построен");
+    #endif
+    auto matches = searchAll(T, root, patternLengths);
+    #ifdef LOG
+    logMessage("Начата сортировка результатов");
+    #endif
+    sort(matches.begin(), matches.end());
+    #ifdef LOG
+    logMessage("Вывод результатов");
+    #endif
+    for (auto& [pos, patNum] : matches) {
+        #ifdef LOG
+        logMessage(
+            "Вывод: позиция = " +
+            to_string(pos) +
+            ", шаблон = " +
+            to_string(patNum)
+        );
+        #endif
+        cout << pos << ' ' << patNum << '\n';
+    }
+    deleteTrie(root);
+    #endif
+    #if QUESTION == 2
+    vector<int> offsets;
+    char wildChar;
+    int totalPatternLen = 0;
+    int n = parseInput(T, patterns, patternLengths, offsets, totalPatternLen, wildChar);
+    if (n == 0) return 0;
+    TrieNode* root = buildTrie(patterns);
+    vector<int> positions = searchWildcard(T, root, patternLengths, offsets, totalPatternLen);
+    for (int pos : positions) {
+        cout << pos << '\n';
+    }
+    deleteTrie(root);
+    #endif
+    #ifdef LOG
+    logMessage("Программа завершена");
+    logFile.close();
+    #endif
+    return 0;
 }
