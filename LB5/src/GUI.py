@@ -34,7 +34,7 @@ class AhoCorasickApp(QWidget):
         main_layout = QHBoxLayout(self)
         main_layout.setSpacing(20)
 
-        # ================= СЛЕВА: ВВОД ДАННЫХ =================
+        # СЛЕВА: ВВОД ДАННЫХ
         left_panel = QVBoxLayout()
         left_panel.setContentsMargins(10, 10, 10, 10)
 
@@ -91,7 +91,7 @@ class AhoCorasickApp(QWidget):
         self.result_display.setStyleSheet("background-color: #ffffff; border: 1px solid #ccc; border-radius: 4px; font-family: monospace;")
         left_panel.addWidget(self.result_display)
 
-        # ================= СПРАВА: ГАЛЕРЕЯ ГРАФОВ =================
+        # СПРАВА: ГАЛЕРЕЯ ГРАФОВ
         right_panel = QVBoxLayout()
 
         right_panel.addWidget(QLabel("<b>Пошаговая визуализация графа:</b>"))

@@ -9,7 +9,7 @@
 
 using namespace std;
 
-#define QUESTION 2 // 1 -- множественный поиск, 2 -- джокеры
+#define QUESTION 1 // 1 -- множественный поиск, 2 -- джокеры
 
 #ifdef LOG
 ofstream logFile("execution.log");
